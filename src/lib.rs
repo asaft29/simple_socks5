@@ -29,7 +29,7 @@
 //!     let server = Arc::new(Socks5::bind("127.0.0.1:0", handler).await?);
 //!
 //!     // Hand each accepted connection to the engine; see
-//!     // examples/simple_server.rs for the full accept loop.
+//!     // examples/tcp_server.rs for the full accept loop.
 //!     let _ = server.local_addr()?;
 //!     Ok(())
 //! }
