@@ -76,6 +76,7 @@ jobs:
         run: |
           cargo +nightly llvm-cov test --locked --all-targets --no-report
           cargo +nightly llvm-cov test --locked --doc --doctests --no-report
+          mkdir -p coverage
           cargo +nightly llvm-cov report --doctests --codecov --output-path coverage/coverage.json
 
       - name: upload coverage
