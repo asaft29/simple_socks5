@@ -1,0 +1,120 @@
+name: test
+
+on:
+  push:
+    branches:
+      - main
+      - release/**
+      - "*_dev"
+  pull_request:
+  merge_group:
+  schedule:
+    # Run weekly on Thursday nights to catch new advisories and lints.
+    - cron: "0 3 * * 4"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  ## Run the full test suite across all platforms.
+  platform-matrix:
+    name: platform
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: cargo test
+        run: cargo test --locked --all-targets
+
+      - name: doctests
+        run: cargo test --locked --doc
+
+  ## Clippy and rustfmt.
+  cleanliness:
+    name: cleanliness
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: rustfmt
+        run: cargo fmt --check
+
+  ## Measure test coverage, only on Linux.
+  code-coverage:
+    name: coverage
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: llvm-tools-preview
+
+      - name: cargo install cargo-llvm-cov
+        uses: baptiste0928/cargo-install@v3
+        with:
+          crate: cargo-llvm-cov
+
+      - name: coverage
+        run: |
+          cargo +nightly llvm-cov test --locked --all-targets --no-report
+          cargo +nightly llvm-cov test --locked --doc --doctests --no-report
+          cargo +nightly llvm-cov report --doctests --codecov --output-path coverage/coverage.json
+
+      - name: upload coverage
+        uses: codecov/codecov-action@v7
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          verbose: true
+
+  ## Audit dependencies for published vulnerabilities.
+  audit:
+    name: audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: cargo install cargo-audit
+        uses: baptiste0928/cargo-install@v3
+        with:
+          crate: cargo-audit
+
+      - name: cargo audit
+        run: cargo audit --deny warnings
+
+  ## Check past and future toolchains: the declared MSRV, beta and nightly.
+  past-future-matrix:
+    name: past-future
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ["1.85", beta, nightly]
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ matrix.version }}
+
+      - name: cargo check
+        run: cargo check --locked --all-targets

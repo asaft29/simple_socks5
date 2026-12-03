@@ -53,7 +53,7 @@ impl fmt::Display for AddrPort {
 }
 
 impl AddrPort {
-    /// The [`ATYP`](crate::ATYP) wire code describing this address.
+    /// The [`ATYP`] wire code describing this address.
     #[must_use]
     pub fn atyp(&self) -> ATYP {
         match self {

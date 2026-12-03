@@ -36,8 +36,9 @@ where
 
 /// The `USERNAME/PASSWORD` method (RFC 1929 `X'02'`).
 ///
-/// Reads the client's [`AuthRequest`] and accepts or rejects it according to
-/// the wrapped [`CredentialValidator`].
+/// Reads the client's [`AuthRequest`](crate::auth::request::AuthRequest)
+/// and accepts or rejects it according to the wrapped
+/// [`CredentialValidator`].
 pub struct UserPass<V> {
     validator: V,
 }

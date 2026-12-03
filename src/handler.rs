@@ -7,9 +7,8 @@
 //! state without locks.
 //!
 //! [`DefaultHandler`] is the composition used when no custom handler is
-//! configured: an [`Authenticator`](crate::auth::Authenticator) registry,
-//! [`AccessControl`] rules and a pluggable
-//! [`Resolver`](crate::resolver::Resolver).
+//! configured: an [`Authenticator`] registry, [`AccessControl`] rules and a
+//! pluggable [`Resolver`].
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
