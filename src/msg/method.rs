@@ -22,6 +22,7 @@ use crate::error::SocksError;
 /// 0xFF → No acceptable methods
 /// ```
 #[repr(u8)]
+#[non_exhaustive]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum FixedMethod {
     /// No authentication required (`0x00`).
@@ -40,6 +41,7 @@ pub enum FixedMethod {
 /// - [`FixedMethod`] values
 /// - IANA-assigned methods (`0x03`–`0x7F`)
 /// - Private methods (`0x80`–`0xFE`)
+#[non_exhaustive]
 #[derive(PartialEq, Eq, Copy, Clone, Debug)]
 pub enum Method {
     /// A fixed, reserved method defined in the specification.
@@ -62,10 +64,10 @@ impl FixedMethod {
     /// to a reserved value.
     pub fn try_from_u8(byte: u8) -> Result<Self, SocksError> {
         match byte {
-            0x00 => Ok(FixedMethod::NoAuth),
-            0x01 => Ok(FixedMethod::GssApi),
-            0x02 => Ok(FixedMethod::UsePass),
-            0xFF => Ok(FixedMethod::NoAcceptable),
+            0x00 => Ok(Self::NoAuth),
+            0x01 => Ok(Self::GssApi),
+            0x02 => Ok(Self::UsePass),
+            0xFF => Ok(Self::NoAcceptable),
             _ => Err(SocksError::UnknownMethod(byte)),
         }
     }
@@ -75,9 +77,9 @@ impl Method {
     /// Converts a [`Method`] into its byte representation.
     pub fn to_u8(self) -> u8 {
         match self {
-            Method::Fixed(f) => f.to_u8(),
-            Method::IanaAssigned(b) => b,
-            Method::Private(b) => b,
+            Self::Fixed(f) => f.to_u8(),
+            Self::IanaAssigned(b) => b,
+            Self::Private(b) => b,
         }
     }
 
@@ -89,12 +91,12 @@ impl Method {
     /// - `0x80`–`0xFE` → [`Method::Private`]
     pub fn from_u8(byte: u8) -> Result<Self, SocksError> {
         match byte {
-            0x00 => Ok(Method::Fixed(FixedMethod::NoAuth)),
-            0x01 => Ok(Method::Fixed(FixedMethod::GssApi)),
-            0x02 => Ok(Method::Fixed(FixedMethod::UsePass)),
-            0xFF => Ok(Method::Fixed(FixedMethod::NoAcceptable)),
-            0x03..=0x7F => Ok(Method::IanaAssigned(byte)),
-            0x80..=0xFE => Ok(Method::Private(byte)),
+            0x00 => Ok(Self::Fixed(FixedMethod::NoAuth)),
+            0x01 => Ok(Self::Fixed(FixedMethod::GssApi)),
+            0x02 => Ok(Self::Fixed(FixedMethod::UsePass)),
+            0xFF => Ok(Self::Fixed(FixedMethod::NoAcceptable)),
+            0x03..=0x7F => Ok(Self::IanaAssigned(byte)),
+            0x80..=0xFE => Ok(Self::Private(byte)),
         }
     }
 }

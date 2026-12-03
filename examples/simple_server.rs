@@ -1,3 +1,8 @@
+//! A minimal SOCKS5 proxy server using the `simple_socks5` library.
+//!
+//! Run with `cargo run --example simple_server --release`, then point a
+//! SOCKS5-capable client (for example a browser) at `127.0.0.1:1080`.
+
 use simple_socks5::conn::request::CMD;
 use simple_socks5::{ATYP, Socks5, conn::reply::Rep, error::SocksError, parse::AddrPort};
 use std::net::{IpAddr, Ipv4Addr};
@@ -69,13 +74,18 @@ async fn handle_client(
         CMD::Connect => {
             info!(client=%addr, dest=%req.dst, "Connecting to destination");
 
-            let mut target = match req.dst {
-                AddrPort::V4(ip, port) => TcpStream::connect((ip, port)).await?,
-                AddrPort::V6(ip, port) => TcpStream::connect((ip, port)).await?,
-                AddrPort::Domain(ref host, port) => {
-                    TcpStream::connect((host.as_str(), port)).await?
-                }
+            let target = match req.dst {
+                AddrPort::V4(ip, port) => TcpStream::connect((ip, port)).await,
+                AddrPort::V6(ip, port) => TcpStream::connect((ip, port)).await,
+                AddrPort::Domain(ref host, port) => TcpStream::connect((host.as_str(), port)).await,
+                // `AddrPort` is `#[non_exhaustive]`; any address type added in
+                // the future is unsupported by this example.
+                _ => Err(std::io::Error::new(
+                    std::io::ErrorKind::Unsupported,
+                    "unsupported address type",
+                )),
             };
+            let mut target = target?;
 
             let local_addr = target.local_addr()?;
             let bnd = match local_addr.ip() {

@@ -23,6 +23,7 @@
 use crate::error::SocksError;
 
 /// Represents an authentication request from a client (RFC 1929 §2).
+#[non_exhaustive]
 pub struct AuthRequest {
     /// Authentication protocol version (`VER`), always `0x01`.
     pub ver: u8,
@@ -59,31 +60,35 @@ impl TryFrom<&[u8]> for AuthRequest {
     /// - [`SocksError::AuthFailed`] if the username or password are invalid UTF-8,
     ///   or the buffer is truncated before expected fields.
     fn try_from(bytes: &[u8]) -> Result<Self, Self::Error> {
-        if bytes.len() < 2 {
-            return Err(SocksError::AuthMessageTooShort);
-        }
-
-        let ver = bytes[0];
+        let (&ver, rest) = bytes.split_first().ok_or(SocksError::AuthMessageTooShort)?;
         if ver != 0x01 {
             return Err(SocksError::UnsupportedAuthVersion(ver));
         }
 
-        let ulen = bytes[1] as usize;
-        if bytes.len() < 2 + ulen + 1 {
+        let (&ulen, rest) = rest.split_first().ok_or(SocksError::AuthMessageTooShort)?;
+        let ulen = usize::from(ulen);
+
+        // The username must be followed by at least the one-byte password length field.
+        if rest.len() < ulen + 1 {
             return Err(SocksError::AuthFailed("truncated before username".into()));
         }
+        let (uname_bytes, rest) = rest
+            .split_at_checked(ulen)
+            .ok_or_else(|| SocksError::AuthFailed("truncated before username".into()))?;
 
-        let uname = String::from_utf8(bytes[2..2 + ulen].to_vec())
+        let uname = String::from_utf8(uname_bytes.to_vec())
             .map_err(|_| SocksError::AuthFailed("invalid UTF-8 in username".into()))?;
 
-        let plen_index = 2 + ulen;
-        let plen = bytes[plen_index] as usize;
+        let (&plen, passwd_bytes) = rest
+            .split_first()
+            .ok_or_else(|| SocksError::AuthFailed("truncated before password".into()))?;
+        let plen = usize::from(plen);
 
-        if bytes.len() < plen_index + 1 + plen {
-            return Err(SocksError::AuthFailed("truncated before password".into()));
-        }
+        let passwd_bytes = passwd_bytes
+            .get(..plen)
+            .ok_or_else(|| SocksError::AuthFailed("truncated before password".into()))?;
 
-        let passwd = String::from_utf8(bytes[plen_index + 1..plen_index + 1 + plen].to_vec())
+        let passwd = String::from_utf8(passwd_bytes.to_vec())
             .map_err(|_| SocksError::AuthFailed("invalid UTF-8 in password".into()))?;
 
         Ok(Self { ver, uname, passwd })

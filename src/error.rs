@@ -14,6 +14,7 @@ use thiserror::Error;
 
 /// Represents all possible errors that can occur while using the SOCKS5 server.
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum SocksError {
     // ===== Version / Method Selection =====
     /// The client requested an unsupported SOCKS protocol version.
@@ -62,6 +63,13 @@ pub enum SocksError {
     #[error("unsupported command: {0}")]
     UnsupportedCommand(u8),
 
+    /// The server returned an unassigned reply code.
+    ///
+    /// [RFC 1928, section 6](https://www.rfc-editor.org/rfc/rfc1928#section-6)
+    /// defines reply codes `0x00`-`0x08`; `0x09`-`0xFF` are unassigned.
+    #[error("unknown or unassigned reply code: {0}")]
+    UnknownRep(u8),
+
     /// The reply message from the server was too short.
     #[error("reply too short")]
     ReplyTooShort,
@@ -71,4 +79,3 @@ pub enum SocksError {
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 }
-

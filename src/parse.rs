@@ -27,6 +27,7 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 /// - An IPv4 address (`ATYP = 0x01`).
 /// - An IPv6 address (`ATYP = 0x04`).
 /// - A domain name (`ATYP = 0x03`), which is represented here as [`AddrPort::Domain`].
+#[non_exhaustive]
 #[derive(PartialEq, Eq, Clone, Debug)]
 pub enum AddrPort {
     /// An IPv4 address and port.
@@ -42,14 +43,15 @@ pub enum AddrPort {
 impl fmt::Display for AddrPort {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            AddrPort::V4(ip, port) => write!(f, "{}:{}", ip, port),
-            AddrPort::V6(ip, port) => write!(f, "[{}]:{}", ip, port),
-            AddrPort::Domain(domain, port) => write!(f, "{}:{}", domain, port),
+            Self::V4(ip, port) => write!(f, "{}:{}", ip, port),
+            Self::V6(ip, port) => write!(f, "[{}]:{}", ip, port),
+            Self::Domain(domain, port) => write!(f, "{}:{}", domain, port),
         }
     }
 }
 
 /// Provides parsing utilities for extracting addresses from raw bytes.
+#[non_exhaustive]
 pub struct Parse;
 
 impl Parse {
@@ -70,31 +72,20 @@ impl Parse {
     pub fn parse_ip_port(buf: &[u8], atyp: u8) -> Option<(AddrPort, usize)> {
         match atyp {
             0x01 => {
-                // IPv4
-                if buf.len() < 6 {
-                    return None;
-                }
-                let ip = Ipv4Addr::new(buf[0], buf[1], buf[2], buf[3]);
-                let port = u16::from_be_bytes([buf[4], buf[5]]);
-                Some((AddrPort::V4(ip, port), 6))
+                let (ip, rest) = buf.split_first_chunk::<4>()?;
+                let (port, _) = rest.split_first_chunk::<2>()?;
+                Some((
+                    AddrPort::V4(Ipv4Addr::from(*ip), u16::from_be_bytes(*port)),
+                    6,
+                ))
             }
             0x04 => {
-                // IPv6
-                if buf.len() < 18 {
-                    return None;
-                }
-                let ip = Ipv6Addr::new(
-                    ((buf[0] as u16) << 8) | buf[1] as u16,
-                    ((buf[2] as u16) << 8) | buf[3] as u16,
-                    ((buf[4] as u16) << 8) | buf[5] as u16,
-                    ((buf[6] as u16) << 8) | buf[7] as u16,
-                    ((buf[8] as u16) << 8) | buf[9] as u16,
-                    ((buf[10] as u16) << 8) | buf[11] as u16,
-                    ((buf[12] as u16) << 8) | buf[13] as u16,
-                    ((buf[14] as u16) << 8) | buf[15] as u16,
-                );
-                let port = u16::from_be_bytes([buf[16], buf[17]]);
-                Some((AddrPort::V6(ip, port), 18))
+                let (ip, rest) = buf.split_first_chunk::<16>()?;
+                let (port, _) = rest.split_first_chunk::<2>()?;
+                Some((
+                    AddrPort::V6(Ipv6Addr::from(*ip), u16::from_be_bytes(*port)),
+                    18,
+                ))
             }
             _ => None,
         }

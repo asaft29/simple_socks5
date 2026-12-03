@@ -25,6 +25,7 @@ use crate::parse::{AddrPort, Parse};
 
 /// Reply codes (`REP`) for SOCKS5 connection replies (RFC 1928 §6).
 #[repr(u8)]
+#[non_exhaustive]
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum Rep {
     /// 0x00 - Succeeded
@@ -49,6 +50,7 @@ pub enum Rep {
 
 /// Represents a SOCKS5 server reply (RFC 1928 §6).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ConnReply {
     /// Protocol version (`VER`), must be 0x05.
     pub ver: u8,
@@ -103,13 +105,10 @@ impl TryFrom<&[u8]> for ConnReply {
 
     /// Parses a SOCKS5 connection reply from raw bytes.
     fn try_from(buf: &[u8]) -> Result<Self, Self::Error> {
-        if buf.len() < 4 {
-            return Err(SocksError::ReplyTooShort);
-        }
+        let (&ver, rest) = buf.split_first().ok_or(SocksError::ReplyTooShort)?;
 
-        let ver = buf[0];
-
-        let rep = match buf[1] {
+        let (&rep, rest) = rest.split_first().ok_or(SocksError::ReplyTooShort)?;
+        let rep = match rep {
             0x00 => Rep::Succeeded,
             0x01 => Rep::GeneralFailure,
             0x02 => Rep::ConnectionNotAllowed,
@@ -119,12 +118,13 @@ impl TryFrom<&[u8]> for ConnReply {
             0x06 => Rep::TTLExpired,
             0x07 => Rep::CommandNotSupported,
             0x08 => Rep::AddressTypeNotSupported,
-            _ => return Err(SocksError::ConnRequestTooShort),
+            other => return Err(SocksError::UnknownRep(other)),
         };
 
-        let rsv = buf[2];
+        let (&rsv, rest) = rest.split_first().ok_or(SocksError::ReplyTooShort)?;
 
-        let atyp = match buf[3] {
+        let (&atyp, rest) = rest.split_first().ok_or(SocksError::ReplyTooShort)?;
+        let atyp = match atyp {
             0x01 => ATYP::V4,
             0x03 => ATYP::DomainName,
             0x04 => ATYP::V6,
@@ -134,34 +134,35 @@ impl TryFrom<&[u8]> for ConnReply {
         let bnd = match atyp {
             ATYP::V4 => {
                 let (ip_port, _) =
-                    Parse::parse_ip_port(&buf[4..], 0x01).ok_or(SocksError::ConnRequestTooShort)?;
-                if let AddrPort::V4(ip, port) = ip_port {
-                    AddrPort::V4(ip, port)
-                } else {
-                    return Err(SocksError::InvalidAddressType(0x01));
+                    Parse::parse_ip_port(rest, 0x01).ok_or(SocksError::ReplyTooShort)?;
+                match ip_port {
+                    AddrPort::V4(..) => ip_port,
+                    _ => return Err(SocksError::InvalidAddressType(0x01)),
                 }
             }
             ATYP::V6 => {
                 let (ip_port, _) =
-                    Parse::parse_ip_port(&buf[4..], 0x04).ok_or(SocksError::ConnRequestTooShort)?;
-                if let AddrPort::V6(ip, port) = ip_port {
-                    AddrPort::V6(ip, port)
-                } else {
-                    return Err(SocksError::InvalidAddressType(0x04));
+                    Parse::parse_ip_port(rest, 0x04).ok_or(SocksError::ReplyTooShort)?;
+                match ip_port {
+                    AddrPort::V6(..) => ip_port,
+                    _ => return Err(SocksError::InvalidAddressType(0x04)),
                 }
             }
             ATYP::DomainName => {
-                let len = buf[4] as usize;
-                if buf.len() < 5 + len + 2 {
-                    return Err(SocksError::InvalidDomain);
-                }
-                let domain = String::from_utf8_lossy(&buf[5..5 + len]).to_string();
-                let port = u16::from_be_bytes([buf[5 + len], buf[5 + len + 1]]);
-                AddrPort::Domain(domain, port)
+                let (&len, rest) = rest.split_first().ok_or(SocksError::InvalidDomain)?;
+                let (domain_bytes, port_rest) = rest
+                    .split_at_checked(usize::from(len))
+                    .ok_or(SocksError::InvalidDomain)?;
+                let (port, _) = port_rest
+                    .split_first_chunk::<2>()
+                    .ok_or(SocksError::InvalidDomain)?;
+                let domain = String::from_utf8(domain_bytes.to_vec())
+                    .map_err(|_| SocksError::InvalidDomain)?;
+                AddrPort::Domain(domain, u16::from_be_bytes(*port))
             }
         };
 
-        Ok(ConnReply {
+        Ok(Self {
             ver,
             rep,
             rsv,
@@ -170,4 +171,3 @@ impl TryFrom<&[u8]> for ConnReply {
         })
     }
 }
-

@@ -22,6 +22,7 @@ use crate::error::SocksError;
 
 /// Represents the status of the authentication, as per RFC 1929.
 #[repr(u8)]
+#[non_exhaustive]
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum AuthStatus {
     /// Authentication succeeded (`STATUS = 0x00`).
@@ -31,6 +32,7 @@ pub enum AuthStatus {
 }
 
 /// Represents an authentication reply sent by the server.
+#[non_exhaustive]
 pub struct AuthReply {
     /// Authentication protocol version (`VER`), always `0x01` (RFC 1929 §2).
     pub ver: u8,
@@ -69,12 +71,14 @@ impl TryFrom<&[u8]> for AuthReply {
             return Err(SocksError::AuthMessageTooShort);
         }
 
-        let ver = bytes[0];
+        let (&ver, rest) = bytes.split_first().ok_or(SocksError::AuthMessageTooShort)?;
         if ver != 0x01 {
             return Err(SocksError::UnsupportedAuthVersion(ver));
         }
 
-        let status = match bytes[1] {
+        let (&status, _) = rest.split_first().ok_or(SocksError::AuthMessageTooShort)?;
+
+        let status = match status {
             0x00 => AuthStatus::Success,
             _ => AuthStatus::Failure,
         };
@@ -82,4 +86,3 @@ impl TryFrom<&[u8]> for AuthReply {
         Ok(Self { ver, status })
     }
 }
-

@@ -10,6 +10,11 @@
 //! actual UDP packet forwarding and relay logic is not handled yet.
 //! Users should not rely on UDP support for production usage.
 
+#![cfg_attr(
+    test,
+    allow(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)
+)]
+
 use std::fmt;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -40,6 +45,7 @@ type UserPassValidator = Box<dyn Fn(&str, &str) -> bool + Send + Sync>;
 
 /// Represents the address type in SOCKS5 messages.
 #[repr(u8)]
+#[non_exhaustive]
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum ATYP {
     /// IPv4 address
@@ -53,9 +59,9 @@ pub enum ATYP {
 impl fmt::Display for ATYP {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            ATYP::V4 => write!(f, "IPv4"),
-            ATYP::V6 => write!(f, "IPv6"),
-            ATYP::DomainName => write!(f, "Domain"),
+            Self::V4 => write!(f, "IPv4"),
+            Self::V6 => write!(f, "IPv6"),
+            Self::DomainName => write!(f, "Domain"),
         }
     }
 }
@@ -133,7 +139,8 @@ impl Socks5 {
     ) -> Result<VersionMessage, SocksError> {
         let mut buf = [0u8; 512];
         let n = stream.read(&mut buf).await?;
-        VersionMessage::try_from(&buf[..n])
+        let (data, _) = buf.split_at(n);
+        VersionMessage::try_from(data)
     }
 
     /// Send the server's method selection message.
@@ -150,7 +157,8 @@ impl Socks5 {
     pub async fn read_auth_request(stream: &mut TcpStream) -> Result<AuthRequest, SocksError> {
         let mut buf = [0u8; 512];
         let n = stream.read(&mut buf).await?;
-        AuthRequest::try_from(&buf[..n])
+        let (data, _) = buf.split_at(n);
+        AuthRequest::try_from(data)
     }
 
     /// Send an authentication reply to the client.
@@ -167,7 +175,8 @@ impl Socks5 {
     pub async fn read_conn_request(stream: &mut TcpStream) -> Result<ConnRequest, SocksError> {
         let mut buf = [0u8; 512];
         let n = stream.read(&mut buf).await?;
-        ConnRequest::try_from(&buf[..n])
+        let (data, _) = buf.split_at(n);
+        ConnRequest::try_from(data)
     }
 
     /// Send a connection reply to the client.
@@ -218,8 +227,11 @@ impl Socks5 {
             Method::Fixed(FixedMethod::NoAuth) => Ok(()),
 
             Method::Fixed(FixedMethod::UsePass) => {
+                let validator = self.userpass_validator.as_ref().ok_or_else(|| {
+                    SocksError::AuthFailed("username/password method without a validator".into())
+                })?;
+
                 let auth_req = Self::read_auth_request(stream).await?;
-                let validator = self.userpass_validator.as_ref().unwrap();
 
                 if validator(&auth_req.uname, &auth_req.passwd) {
                     Self::send_auth_reply(stream, AuthStatus::Success).await?;

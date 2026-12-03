@@ -1,14 +1,14 @@
 [package]
 name = "simple_socks5"
-version = "0.1.2"
+version = "0.2.0"
 edition = "2024"
+rust-version = "1.85"
 authors = ["Rares-Stefan Asaftei <rasaft29@gmail.com>"]
 description = "A simple, lightweight and async SOCKS5 proxy server library"
 keywords = ["socks5", "proxy", "tokio", "async"]
 categories = ["network-programming", "asynchronous"]
 license = "MIT"
 repository = "https://github.com/asaft29/simple_socks5"
-homepage = "https://github.com/asaft29/simple_socks5"
 documentation = "https://docs.rs/simple_socks5"
 readme = "README.md"
 
@@ -18,6 +18,38 @@ path = "src/lib.rs"
 
 [dependencies]
 thiserror = "2.0.16"
-tokio = { version = "1.47.1", features = ["full"] }
+tokio = { version = "1.47.1", features = ["net", "io-util"] }
+
+[dev-dependencies]
+tokio = { version = "1.47.1", features = ["rt-multi-thread", "macros", "time", "sync"] }
 tracing = "0.1.41"
 tracing-subscriber = "0.3.20"
+
+[lints.rust]
+missing_docs = "warn"
+non_snake_case = "warn"
+non_upper_case_globals = "warn"
+rust_2018_idioms = "warn"
+unexpected_cfgs = "warn"
+unnameable_types = "warn"
+unreachable_pub = "warn"
+unused_extern_crates = "warn"
+unused_import_braces = "warn"
+unused_qualifications = "warn"
+
+[lints.clippy]
+bool_to_int_with_if = "allow"
+default_trait_access = "warn"
+exhaustive_enums = "warn"
+exhaustive_structs = "warn"
+manual_let_else = "warn"
+or_fun_call = "warn"
+single_component_path_imports = "allow"
+unimplemented = "warn"
+upper_case_acronyms = "allow"
+use_self = "warn"
+indexing_slicing = "deny"
+panic = "deny"
+todo = "deny"
+unwrap_used = "deny"
+expect_used = "deny"

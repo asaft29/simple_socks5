@@ -31,6 +31,7 @@ use crate::error::SocksError;
 ///
 /// Defined in RFC 1928, section 3.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct VersionMessage {
     /// The SOCKS protocol version (must be `0x05`).
     pub ver: u8,
@@ -64,23 +65,24 @@ impl TryFrom<&[u8]> for VersionMessage {
     /// - the version is not `0x05`
     /// - the buffer does not contain the declared number of methods
     fn try_from(bytes: &[u8]) -> Result<Self, Self::Error> {
-        if bytes.len() < 2 {
-            return Err(SocksError::VersionMessageTooShort);
-        }
-
-        let ver = bytes[0];
+        let (&ver, rest) = bytes
+            .split_first()
+            .ok_or(SocksError::VersionMessageTooShort)?;
         if ver != 0x05 {
             return Err(SocksError::UnsupportedVersion(ver));
         }
 
-        let nmethods = bytes[1] as usize;
-        if bytes.len() < 2 + nmethods {
+        let (&nmethods, rest) = rest
+            .split_first()
+            .ok_or(SocksError::VersionMessageTooShort)?;
+        let nmethods = usize::from(nmethods);
+        if rest.len() < nmethods {
             return Err(SocksError::IncompleteVersionMessage);
         }
 
         let mut methods = Vec::with_capacity(nmethods);
-        for b in &bytes[2..2 + nmethods] {
-            methods.push(Method::from_u8(*b)?);
+        for &byte in rest.iter().take(nmethods) {
+            methods.push(Method::from_u8(byte)?);
         }
 
         Ok(Self { ver, methods })
@@ -106,6 +108,7 @@ impl TryFrom<&[u8]> for VersionMessage {
 ///
 /// Defined in RFC 1928, section 3.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct MethodSelection {
     /// The SOCKS protocol version (must be `0x05`).
     pub ver: u8,
@@ -143,16 +146,20 @@ impl TryFrom<&[u8]> for MethodSelection {
     /// - the buffer is shorter than 2 bytes
     /// - the version is not `0x05`
     fn try_from(bytes: &[u8]) -> Result<Self, Self::Error> {
-        if bytes.len() < 2 {
-            return Err(SocksError::VersionMessageTooShort);
-        }
-
-        let ver = bytes[0];
+        let (&ver, rest) = bytes
+            .split_first()
+            .ok_or(SocksError::VersionMessageTooShort)?;
         if ver != 0x05 {
             return Err(SocksError::UnsupportedVersion(ver));
         }
 
-        let method = Method::from_u8(bytes[1])?;
-        Ok(Self { ver, method })
+        let (&method, _) = rest
+            .split_first()
+            .ok_or(SocksError::VersionMessageTooShort)?;
+
+        Ok(Self {
+            ver,
+            method: Method::from_u8(method)?,
+        })
     }
 }
