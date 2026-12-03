@@ -17,6 +17,8 @@ name = "simple_socks5"
 path = "src/lib.rs"
 
 [dependencies]
+async-trait = "0.1"
+ipnet = "2.11"
 thiserror = "2.0.16"
 tokio = { version = "1.47.1", features = ["net", "io-util"] }
 

@@ -74,6 +74,19 @@ pub enum SocksError {
     #[error("reply too short")]
     ReplyTooShort,
 
+    // ===== Engine =====
+    /// The authentication subnegotiation failed.
+    #[error(transparent)]
+    Auth(#[from] crate::auth::AuthError),
+
+    /// The TCP data plane (connecting to or relaying with the target) failed.
+    #[error(transparent)]
+    Relay(#[from] crate::tcp::relay::RelayError),
+
+    /// A domain target could not be resolved.
+    #[error(transparent)]
+    Resolve(#[from] crate::resolver::ResolveError),
+
     // ===== General =====
     /// A general I/O error occurred in the underlying transport.
     #[error("I/O error: {0}")]

@@ -1,14 +1,18 @@
 //! A minimal asynchronous SOCKS5 proxy implementation using Tokio.
 //!
-//! This crate provides structures and helpers for handling the SOCKS5 protocol
-//! (RFC 1928) and optional username/password authentication (RFC 1929).
-//! It supports TCP `CONNECT`, `BIND`, and `UDP ASSOCIATE` commands, with
-//! configurable authentication methods.
+//! This crate provides structures and helpers for handling the SOCKS5
+//! protocol (RFC 1928) and optional username/password authentication
+//! (RFC 1929). It supports TCP `CONNECT`, `BIND`, and `UDP ASSOCIATE`
+//! commands, with configurable authentication methods.
 //!
 //! **UDP functionality is not yet fully implemented.**
 //! The server can bind a UDP socket and send a `UDP ASSOCIATE` reply, but
 //! actual UDP packet forwarding and relay logic is not handled yet.
 //! Users should not rely on UDP support for production usage.
+//!
+//! The server is generic over a [`Socks5Handler`], a pingora-style set of
+//! connection lifecycle phases with working defaults; [`DefaultHandler`]
+//! composes an authenticator registry, access rules and a resolver.
 
 #![cfg_attr(
     test,
@@ -17,22 +21,23 @@
 
 use std::fmt;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream, UdpSocket};
+use std::sync::Arc;
 
+use tokio::net::{TcpListener, TcpStream};
+
+pub mod access;
 pub mod auth;
 pub mod conn;
+pub mod engine;
 pub mod error;
+pub mod handler;
 pub mod msg;
 pub mod parse;
+pub mod resolver;
+pub mod tcp;
 
-use auth::reply::*;
-use auth::request::*;
-use conn::reply::*;
-use conn::request::*;
-use msg::message::*;
-use msg::method::*;
-use parse::AddrPort;
+pub use handler::{DefaultHandler, Socks5Handler};
+pub use resolver::{Resolver, TokioResolver};
 
 use crate::error::SocksError;
 
@@ -40,8 +45,6 @@ use crate::error::SocksError;
 pub type V4 = Ipv4Addr;
 /// Represents an IPv6 address.
 pub type V6 = Ipv6Addr;
-
-type UserPassValidator = Box<dyn Fn(&str, &str) -> bool + Send + Sync>;
 
 /// Represents the address type in SOCKS5 messages.
 #[repr(u8)]
@@ -66,183 +69,80 @@ impl fmt::Display for ATYP {
     }
 }
 
-/// The main SOCKS5 server struct.
+/// The main SOCKS5 server.
 ///
-/// Handles incoming TCP connections, negotiates authentication, and manages
-/// SOCKS5 commands (`CONNECT`, `BIND`, `UDP ASSOCIATE`).
-///
-/// **UDP ASSOCIATE is partially implemented.**
-/// The server currently only supports binding a UDP socket and sending the
-/// reply to the client. Actual UDP packet forwarding is **not implemented** yet.
-pub struct Socks5 {
+/// Accepts TCP connections and hands each one to the connection engine,
+/// which drives it through the phases of the configured
+/// [`Socks5Handler`]: authentication (RFC 1928 section 3), the request
+/// (section 4) and command dispatch (section 6).
+pub struct Socks5<H: Socks5Handler = DefaultHandler> {
     listener: TcpListener,
-    allow_no_auth: bool,
-    userpass_validator: Option<UserPassValidator>,
+    handler: Arc<H>,
 }
 
-impl Socks5 {
-    /// Bind a new SOCKS5 server to an address.
+impl<H> Socks5<H>
+where
+    H: Socks5Handler,
+{
+    /// Binds a new SOCKS5 server on `addr`, serving connections through
+    /// `handler`.
     ///
     /// # Arguments
     ///
-    /// * `addr` - The address to bind to, e.g., `"127.0.0.1:1080"`.
+    /// * `addr` - The address to bind to, e.g. `"127.0.0.1:1080"`.
+    /// * `handler` - The lifecycle handler; see [`DefaultHandler`] for the
+    ///   batteries-included composition.
     ///
     /// # Errors
     ///
-    /// Returns a `SocksError::Io` if binding fails.
-    pub async fn bind(addr: &str) -> Result<Self, SocksError> {
+    /// Returns a [`SocksError`] if binding fails.
+    pub async fn bind(addr: &str, handler: H) -> Result<Self, SocksError> {
         let listener = TcpListener::bind(addr).await?;
         Ok(Self {
             listener,
-            allow_no_auth: false,
-            userpass_validator: None,
+            handler: Arc::new(handler),
         })
     }
 
-    /// Enable the `NO AUTH` authentication method.
-    pub fn allow_no_auth(&mut self) {
-        self.allow_no_auth = true;
-    }
-
-    /// Enable username/password authentication with a custom validator closure.
+    /// Accepts the next client connection.
     ///
-    /// # Arguments
+    /// # Errors
     ///
-    /// * `validator` - A closure that receives username and password and returns `true` if valid.
-    pub fn allow_userpass<F>(&mut self, validator: F)
-    where
-        F: Fn(&str, &str) -> bool + Send + Sync + 'static,
-    {
-        self.userpass_validator = Some(Box::new(validator));
-    }
-
-    /// Accept a client TCP connection.
-    ///
-    /// # Returns
-    ///
-    /// A tuple of `(TcpStream, SocketAddr)` representing the connected client.
+    /// Returns a [`SocksError`] if accepting fails.
     pub async fn accept(&self) -> Result<(TcpStream, SocketAddr), SocksError> {
         let (stream, addr) = self.listener.accept().await?;
         Ok((stream, addr))
     }
 
-    /// Returns the local address of the server.
+    /// The local address of the listener.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`SocksError`] if the address cannot be determined.
     pub fn local_addr(&self) -> Result<SocketAddr, SocksError> {
         Ok(self.listener.local_addr()?)
     }
 
-    // --- Protocol helpers ---
-
-    /// Read a SOCKS5 version/method message from the client.
-    pub async fn read_version_message(
-        stream: &mut TcpStream,
-    ) -> Result<VersionMessage, SocksError> {
-        let mut buf = [0u8; 512];
-        let n = stream.read(&mut buf).await?;
-        let (data, _) = buf.split_at(n);
-        VersionMessage::try_from(data)
-    }
-
-    /// Send the server's method selection message.
-    pub async fn send_method_selection(
-        stream: &mut TcpStream,
-        method: Method,
-    ) -> Result<(), SocksError> {
-        let sel = MethodSelection::new(method);
-        stream.write_all(&sel.to_bytes()).await?;
-        Ok(())
-    }
-
-    /// Read a username/password authentication request from the client.
-    pub async fn read_auth_request(stream: &mut TcpStream) -> Result<AuthRequest, SocksError> {
-        let mut buf = [0u8; 512];
-        let n = stream.read(&mut buf).await?;
-        let (data, _) = buf.split_at(n);
-        AuthRequest::try_from(data)
-    }
-
-    /// Send an authentication reply to the client.
-    pub async fn send_auth_reply(
-        stream: &mut TcpStream,
-        status: AuthStatus,
-    ) -> Result<(), SocksError> {
-        let reply = AuthReply::new(status);
-        stream.write_all(&reply.to_bytes()).await?;
-        Ok(())
-    }
-
-    /// Read a SOCKS5 connection request from the client.
-    pub async fn read_conn_request(stream: &mut TcpStream) -> Result<ConnRequest, SocksError> {
-        let mut buf = [0u8; 512];
-        let n = stream.read(&mut buf).await?;
-        let (data, _) = buf.split_at(n);
-        ConnRequest::try_from(data)
-    }
-
-    /// Send a connection reply to the client.
-    pub async fn send_conn_reply(
-        stream: &mut TcpStream,
-        rep: Rep,
-        atyp: ATYP,
-        addr: AddrPort,
-    ) -> Result<(), SocksError> {
-        let reply = ConnReply::new(0x05, rep, 0x00, atyp, addr);
-        stream.write_all(&reply.to_bytes()).await?;
-        Ok(())
-    }
-
-    /// Bind a UDP socket for `UDP ASSOCIATE`.
+    /// Handles one accepted connection end to end through the engine.
     ///
-    /// **Actual UDP relay is not implemented yet.**
-    pub async fn bind_udp(addr: &str) -> Result<UdpSocket, SocksError> {
-        let sock = UdpSocket::bind(addr).await?;
-        Ok(sock)
+    /// The future drives the connection through the handler phases until
+    /// either side closes; it is meant to be spawned per connection.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`SocksError`] when authentication or framing fails, or the
+    /// data plane breaks; see [`engine::serve_connection`].
+    pub async fn serve_connection(
+        &self,
+        stream: &mut TcpStream,
+        client: SocketAddr,
+    ) -> Result<(), SocksError> {
+        engine::serve_connection(self.handler.as_ref(), stream, client).await
     }
 
-    /// Perform authentication according to the configured methods.
-    ///
-    /// Negotiates between `NO AUTH` and `USERNAME/PASSWORD` methods if enabled.
-    pub async fn authenticate(&self, stream: &mut TcpStream) -> Result<(), SocksError> {
-        let version_msg = Self::read_version_message(stream).await?;
-
-        let mut selected = Method::Fixed(FixedMethod::NoAcceptable);
-
-        if self.allow_no_auth
-            && version_msg
-                .methods
-                .contains(&Method::Fixed(FixedMethod::NoAuth))
-        {
-            selected = Method::Fixed(FixedMethod::NoAuth);
-        } else if self.userpass_validator.is_some()
-            && version_msg
-                .methods
-                .contains(&Method::Fixed(FixedMethod::UsePass))
-        {
-            selected = Method::Fixed(FixedMethod::UsePass);
-        }
-
-        Self::send_method_selection(stream, selected).await?;
-
-        match selected {
-            Method::Fixed(FixedMethod::NoAuth) => Ok(()),
-
-            Method::Fixed(FixedMethod::UsePass) => {
-                let validator = self.userpass_validator.as_ref().ok_or_else(|| {
-                    SocksError::AuthFailed("username/password method without a validator".into())
-                })?;
-
-                let auth_req = Self::read_auth_request(stream).await?;
-
-                if validator(&auth_req.uname, &auth_req.passwd) {
-                    Self::send_auth_reply(stream, AuthStatus::Success).await?;
-                    Ok(())
-                } else {
-                    Self::send_auth_reply(stream, AuthStatus::Failure).await?;
-                    Err(SocksError::AuthFailed("invalid credentials".into()))
-                }
-            }
-
-            _ => Err(SocksError::AuthFailed("no acceptable method".into())),
-        }
+    /// A shared handle to the handler, for inspecting its configuration.
+    #[must_use]
+    pub fn handler(&self) -> &Arc<H> {
+        &self.handler
     }
 }
