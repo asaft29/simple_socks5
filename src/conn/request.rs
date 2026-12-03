@@ -180,3 +180,118 @@ impl TryFrom<&[u8]> for ConnRequest {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::{Ipv4Addr, Ipv6Addr};
+
+    #[test]
+    fn parses_connect_to_ipv4() {
+        let bytes = [0x05, 0x01, 0x00, 0x01, 127, 0, 0, 1, 0x1F, 0x90];
+        let request = ConnRequest::try_from(&bytes[..]).unwrap();
+        assert_eq!(request.cmd, CMD::Connect);
+        assert_eq!(request.atyp, ATYP::V4);
+        assert_eq!(request.dst, AddrPort::V4(Ipv4Addr::new(127, 0, 0, 1), 8080));
+    }
+
+    #[test]
+    fn parses_bind_and_udp_associate() {
+        for (cmd, wire) in [(CMD::Bind, 0x02u8), (CMD::UdpAssociate, 0x03)] {
+            let bytes = [0x05, wire, 0x00, 0x01, 0, 0, 0, 0, 0, 0];
+            let request = ConnRequest::try_from(&bytes[..]).unwrap();
+            assert_eq!(request.cmd, cmd);
+        }
+    }
+
+    #[test]
+    fn parses_ipv6_target() {
+        let mut bytes = vec![0x05, 0x01, 0x00, 0x04];
+        bytes.extend_from_slice(&[0u8; 15]);
+        bytes.push(1);
+        bytes.extend_from_slice(&8080u16.to_be_bytes());
+        let request = ConnRequest::try_from(&bytes[..]).unwrap();
+        assert_eq!(request.atyp, ATYP::V6);
+        assert_eq!(request.dst, AddrPort::V6(Ipv6Addr::LOCALHOST, 8080));
+    }
+
+    #[test]
+    fn parses_domain_target() {
+        let mut bytes = vec![0x05, 0x01, 0x00, 0x03, 11];
+        bytes.extend_from_slice(b"example.com");
+        bytes.extend_from_slice(&443u16.to_be_bytes());
+        let request = ConnRequest::try_from(&bytes[..]).unwrap();
+        assert_eq!(request.dst, AddrPort::Domain("example.com".to_owned(), 443));
+    }
+
+    #[test]
+    fn rejects_unknown_command() {
+        let bytes = [0x05, 0x04, 0x00, 0x01, 0, 0, 0, 0, 0, 0];
+        assert!(matches!(
+            ConnRequest::try_from(&bytes[..]),
+            Err(SocksError::UnsupportedCommand(0x04))
+        ));
+    }
+
+    #[test]
+    fn rejects_unknown_address_type() {
+        let bytes = [0x05, 0x01, 0x00, 0x02, 0, 0, 0, 0, 0, 0];
+        assert!(matches!(
+            ConnRequest::try_from(&bytes[..]),
+            Err(SocksError::InvalidAddressType(0x02))
+        ));
+    }
+
+    #[test]
+    fn rejects_truncated_input() {
+        let bytes = [0x05u8, 0x01, 0x00, 0x01];
+        for len in 0..4 {
+            assert!(matches!(
+                ConnRequest::try_from(&bytes[..len]),
+                Err(SocksError::ConnRequestTooShort)
+            ));
+        }
+
+        // IPv4 target missing its port bytes.
+        let bytes = [0x05, 0x01, 0x00, 0x01, 127, 0, 0, 1];
+        assert!(matches!(
+            ConnRequest::try_from(&bytes[..]),
+            Err(SocksError::ConnRequestTooShort)
+        ));
+    }
+
+    #[test]
+    fn rejects_truncated_domain() {
+        let mut bytes = vec![0x05, 0x01, 0x00, 0x03, 11];
+        bytes.extend_from_slice(b"example.");
+        assert!(matches!(
+            ConnRequest::try_from(&bytes[..]),
+            Err(SocksError::InvalidDomain)
+        ));
+    }
+
+    #[test]
+    fn rejects_invalid_utf8_domain() {
+        let mut bytes = vec![0x05, 0x01, 0x00, 0x03, 2, 0xFF, 0xFE];
+        bytes.extend_from_slice(&80u16.to_be_bytes());
+        assert!(matches!(
+            ConnRequest::try_from(&bytes[..]),
+            Err(SocksError::InvalidDomain)
+        ));
+    }
+
+    #[test]
+    fn serializes_and_parses_back() {
+        let request = ConnRequest::new(
+            0x05,
+            CMD::Connect,
+            0x00,
+            ATYP::DomainName,
+            AddrPort::Domain("example.com".to_owned(), 443),
+        );
+        let parsed = ConnRequest::try_from(request.to_bytes().as_slice()).unwrap();
+        assert_eq!(parsed.cmd, request.cmd);
+        assert_eq!(parsed.atyp, request.atyp);
+        assert_eq!(parsed.dst, request.dst);
+    }
+}

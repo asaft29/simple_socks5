@@ -163,3 +163,90 @@ impl TryFrom<&[u8]> for MethodSelection {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn version_message_parses_offered_methods() {
+        let bytes = [0x05, 0x02, 0x00, 0x02];
+        let msg = VersionMessage::try_from(&bytes[..]).unwrap();
+        assert_eq!(msg.ver, 0x05);
+        assert_eq!(
+            msg.methods,
+            vec![
+                Method::Fixed(FixedMethod::NoAuth),
+                Method::Fixed(FixedMethod::UsePass)
+            ]
+        );
+    }
+
+    #[test]
+    fn version_message_rejects_wrong_version() {
+        let bytes = [0x04, 0x01, 0x00];
+        assert!(matches!(
+            VersionMessage::try_from(&bytes[..]),
+            Err(SocksError::UnsupportedVersion(0x04))
+        ));
+    }
+
+    #[test]
+    fn version_message_rejects_truncation() {
+        let empty: [u8; 0] = [];
+        assert!(matches!(
+            VersionMessage::try_from(&empty[..]),
+            Err(SocksError::VersionMessageTooShort)
+        ));
+        let bytes = [0x05];
+        assert!(matches!(
+            VersionMessage::try_from(&bytes[..]),
+            Err(SocksError::VersionMessageTooShort)
+        ));
+    }
+
+    #[test]
+    fn version_message_rejects_missing_method_bytes() {
+        // NMETHODS promises three methods but only one byte follows.
+        let bytes = [0x05, 0x03, 0x00];
+        assert!(matches!(
+            VersionMessage::try_from(&bytes[..]),
+            Err(SocksError::IncompleteVersionMessage)
+        ));
+    }
+
+    #[test]
+    fn version_message_ignores_trailing_bytes() {
+        let bytes = [0x05, 0x01, 0x00, 0xAA];
+        let msg = VersionMessage::try_from(&bytes[..]).unwrap();
+        assert_eq!(msg.methods, vec![Method::Fixed(FixedMethod::NoAuth)]);
+    }
+
+    #[test]
+    fn method_selection_serializes() {
+        let selection = MethodSelection::new(Method::Fixed(FixedMethod::NoAcceptable));
+        assert_eq!(selection.to_bytes(), [0x05, 0xFF]);
+    }
+
+    #[test]
+    fn method_selection_parses() {
+        let bytes = [0x05, 0x00];
+        let selection = MethodSelection::try_from(&bytes[..]).unwrap();
+        assert_eq!(selection.ver, 0x05);
+        assert_eq!(selection.method, Method::Fixed(FixedMethod::NoAuth));
+    }
+
+    #[test]
+    fn method_selection_rejects_bad_input() {
+        let empty: [u8; 0] = [];
+        assert!(matches!(
+            MethodSelection::try_from(&empty[..]),
+            Err(SocksError::VersionMessageTooShort)
+        ));
+        let bytes = [0x06, 0x00];
+        assert!(matches!(
+            MethodSelection::try_from(&bytes[..]),
+            Err(SocksError::UnsupportedVersion(0x06))
+        ));
+    }
+}

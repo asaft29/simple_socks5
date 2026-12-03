@@ -148,3 +148,139 @@ impl UdpPacket {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::{Ipv4Addr, Ipv6Addr};
+
+    fn v4_packet() -> UdpPacket {
+        UdpPacket {
+            dst: AddrPort::V4(Ipv4Addr::new(127, 0, 0, 1), 8080),
+            data: b"hello".to_vec(),
+        }
+    }
+
+    #[test]
+    fn parses_v4_datagram() {
+        let mut bytes = vec![0x00, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0x1F, 0x90];
+        bytes.extend_from_slice(b"hello");
+        let packet = UdpPacket::try_from(&bytes[..]).unwrap();
+        assert_eq!(packet, v4_packet());
+    }
+
+    #[test]
+    fn parses_v6_datagram() {
+        let mut bytes = vec![0x00, 0x00, 0x00, 0x04];
+        bytes.extend_from_slice(&[0u8; 15]);
+        bytes.push(1);
+        bytes.extend_from_slice(&1080u16.to_be_bytes());
+        bytes.extend_from_slice(b"hello");
+
+        let packet = UdpPacket::try_from(&bytes[..]).unwrap();
+        assert_eq!(packet.dst, AddrPort::V6(Ipv6Addr::LOCALHOST, 1080));
+        assert_eq!(packet.data, b"hello");
+    }
+
+    #[test]
+    fn parses_domain_datagram() {
+        let mut bytes = vec![0x00, 0x00, 0x00, 0x03, 11];
+        bytes.extend_from_slice(b"example.com");
+        bytes.extend_from_slice(&53u16.to_be_bytes());
+        bytes.extend_from_slice(b"dns-query");
+
+        let packet = UdpPacket::try_from(&bytes[..]).unwrap();
+        assert_eq!(packet.dst, AddrPort::Domain("example.com".to_owned(), 53));
+        assert_eq!(packet.data, b"dns-query");
+    }
+
+    #[test]
+    fn empty_payload_is_valid() {
+        let bytes = [0x00, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0x1F, 0x90];
+        let packet = UdpPacket::try_from(&bytes[..]).unwrap();
+        assert!(packet.data.is_empty());
+    }
+
+    #[test]
+    fn rejects_nonzero_rsv() {
+        let mut bytes = vec![0x00, 0x01, 0x00, 0x01];
+        bytes.extend_from_slice(&[127, 0, 0, 1, 0x00, 0x50]);
+        assert!(matches!(
+            UdpPacket::try_from(&bytes[..]),
+            Err(SocksError::InvalidRsv([0x00, 0x01]))
+        ));
+    }
+
+    #[test]
+    fn rejects_fragments() {
+        let mut bytes = vec![0x00, 0x00, 0x01, 0x01];
+        bytes.extend_from_slice(&[127, 0, 0, 1, 0x00, 0x50]);
+        assert!(matches!(
+            UdpPacket::try_from(&bytes[..]),
+            Err(SocksError::FragmentNotSupported(0x01))
+        ));
+    }
+
+    #[test]
+    fn rejects_truncated_headers() {
+        let bytes = [0x00u8, 0x00, 0x00, 0x01];
+        for len in 0..4 {
+            assert!(matches!(
+                UdpPacket::try_from(&bytes[..len]),
+                Err(SocksError::UdpHeaderTooShort)
+            ));
+        }
+
+        // Address field cut short.
+        let bytes = [0x00, 0x00, 0x00, 0x04, 1, 2, 3, 4];
+        assert!(matches!(
+            UdpPacket::try_from(&bytes[..]),
+            Err(SocksError::UdpHeaderTooShort)
+        ));
+    }
+
+    #[test]
+    fn rejects_unknown_address_type() {
+        let bytes = [0x00, 0x00, 0x00, 0x02, 1, 2, 3, 4, 5, 6];
+        assert!(matches!(
+            UdpPacket::try_from(&bytes[..]),
+            Err(SocksError::InvalidAddressType(0x02))
+        ));
+    }
+
+    #[test]
+    fn rejects_invalid_utf8_domain() {
+        let mut bytes = vec![0x00, 0x00, 0x00, 0x03, 2, 0xFF, 0xFE];
+        bytes.extend_from_slice(&53u16.to_be_bytes());
+        assert!(matches!(
+            UdpPacket::try_from(&bytes[..]),
+            Err(SocksError::InvalidDomain)
+        ));
+    }
+
+    #[test]
+    fn serializes_and_parses_back_all_address_types() {
+        let packets = vec![
+            v4_packet(),
+            UdpPacket {
+                dst: AddrPort::V6(Ipv6Addr::LOCALHOST, 1080),
+                data: vec![1, 2, 3],
+            },
+            UdpPacket {
+                dst: AddrPort::Domain("example.com".to_owned(), 53),
+                data: b"q".to_vec(),
+            },
+        ];
+        for packet in packets {
+            let parsed = UdpPacket::try_from(packet.to_bytes().as_slice()).unwrap();
+            assert_eq!(parsed, packet);
+        }
+    }
+
+    #[test]
+    fn serializes_exact_wire_bytes() {
+        let mut expected = vec![0x00, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0x1F, 0x90];
+        expected.extend_from_slice(b"hello");
+        assert_eq!(v4_packet().to_bytes(), expected);
+    }
+}

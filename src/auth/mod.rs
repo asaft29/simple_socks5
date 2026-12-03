@@ -83,3 +83,28 @@ impl Authenticator for NoAuth {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn authenticator_remains_dyn_compatible() {
+        // The registry holds `Arc<dyn Authenticator>`; this only compiles
+        // while the trait stays dyn-compatible.
+        fn assert_dyn(_: &(dyn Authenticator + Send + Sync)) {}
+        assert_dyn(&NoAuth);
+    }
+
+    #[tokio::test]
+    async fn no_auth_accepts_everyone() {
+        let (_client, mut server) = tokio::io::duplex(64);
+        NoAuth.authenticate(&mut server).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn protocol_errors_convert_from_socks_errors() {
+        let err = AuthError::from(SocksError::UnsupportedVersion(0x04));
+        assert!(matches!(err, AuthError::Protocol(_)));
+    }
+}

@@ -275,3 +275,133 @@ where
         self.resolver.resolve(name, port).await
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::let_unit_value)] // DefaultHandler's CTX is the unit type.
+
+    use std::net::{Ipv4Addr, SocketAddr};
+
+    use async_trait::async_trait;
+    use ipnet::IpNet;
+
+    use super::*;
+
+    fn localhost_client() -> SocketAddr {
+        SocketAddr::from(([127, 0, 0, 1], 50000))
+    }
+
+    #[tokio::test]
+    async fn default_authorize_permits_everything() {
+        let handler = DefaultHandler::new();
+        let mut ctx = handler.new_ctx();
+
+        let target = AddrPort::V4(Ipv4Addr::LOCALHOST, 80);
+        assert!(
+            handler
+                .authorize(localhost_client(), &target, &mut ctx)
+                .await
+                .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn denies_clients_outside_the_allow_list() {
+        let mut handler = DefaultHandler::new();
+        handler
+            .client_access()
+            .insert_allow(["127.0.0.0/8".parse::<IpNet>().unwrap()]);
+
+        let mut ctx = handler.new_ctx();
+        let target = AddrPort::V4(Ipv4Addr::LOCALHOST, 80);
+
+        let allowed = SocketAddr::from(([127, 0, 0, 1], 50000));
+        assert!(handler.authorize(allowed, &target, &mut ctx).await.is_ok());
+
+        let denied = SocketAddr::from(([192, 0, 2, 1], 50000));
+        assert_eq!(
+            handler.authorize(denied, &target, &mut ctx).await,
+            Err(Rep::ConnectionNotAllowed)
+        );
+    }
+
+    #[tokio::test]
+    async fn denies_targets_outside_the_allow_list() {
+        let mut handler = DefaultHandler::new();
+        handler
+            .target_access()
+            .insert_allow(["127.0.0.0/8".parse::<IpNet>().unwrap()]);
+
+        let mut ctx = handler.new_ctx();
+
+        let local = AddrPort::V4(Ipv4Addr::LOCALHOST, 80);
+        assert!(
+            handler
+                .authorize(localhost_client(), &local, &mut ctx)
+                .await
+                .is_ok()
+        );
+
+        let remote = AddrPort::V4(Ipv4Addr::new(192, 0, 2, 1), 80);
+        assert_eq!(
+            handler
+                .authorize(localhost_client(), &remote, &mut ctx)
+                .await,
+            Err(Rep::ConnectionNotAllowed)
+        );
+    }
+
+    #[tokio::test]
+    async fn domain_targets_bypass_the_ip_rules() {
+        let mut handler = DefaultHandler::new();
+        handler
+            .target_access()
+            .insert_deny(["0.0.0.0/0".parse::<IpNet>().unwrap()]);
+
+        // Documented behavior: IP rules cannot judge a domain before it is
+        // resolved.
+        let mut ctx = handler.new_ctx();
+        let domain = AddrPort::Domain("example.com".to_owned(), 443);
+        assert!(
+            handler
+                .authorize(localhost_client(), &domain, &mut ctx)
+                .await
+                .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn registration_order_is_preference_order() {
+        let mut handler = DefaultHandler::new();
+        handler.userpass(|_: &str, _: &str| true).no_auth();
+
+        let methods: Vec<u8> = handler
+            .authenticators()
+            .iter()
+            .map(|auth| auth.method().to_u8())
+            .collect();
+        assert_eq!(methods, vec![0x02, 0x00]);
+    }
+
+    #[tokio::test]
+    async fn resolves_domains_with_the_configured_resolver() {
+        struct FixedResolver;
+
+        #[async_trait]
+        impl Resolver for FixedResolver {
+            async fn resolve(&self, _name: &str, port: u16) -> Result<SocketAddr, ResolveError> {
+                Ok(SocketAddr::from(([127, 0, 0, 1], port)))
+            }
+        }
+
+        let handler = DefaultHandler::new().with_resolver(FixedResolver);
+        let mut ctx = handler.new_ctx();
+
+        let addr = handler
+            .resolve("anything.example", 1080, &mut ctx)
+            .await
+            .unwrap();
+        assert_eq!(addr.port(), 1080);
+        assert!(addr.ip().is_loopback());
+    }
+}

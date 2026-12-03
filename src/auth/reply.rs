@@ -32,6 +32,7 @@ pub enum AuthStatus {
 }
 
 /// Represents an authentication reply sent by the server.
+#[derive(Debug)]
 #[non_exhaustive]
 pub struct AuthReply {
     /// Authentication protocol version (`VER`), always `0x01` (RFC 1929 §2).
@@ -84,5 +85,51 @@ impl TryFrom<&[u8]> for AuthReply {
         };
 
         Ok(Self { ver, status })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn serializes_both_statuses() {
+        assert_eq!(AuthReply::new(AuthStatus::Success).to_bytes(), [0x01, 0x00]);
+        assert_eq!(AuthReply::new(AuthStatus::Failure).to_bytes(), [0x01, 0x01]);
+    }
+
+    #[test]
+    fn parses_both_statuses() {
+        let bytes = [0x01, 0x00];
+        let reply = AuthReply::try_from(&bytes[..]).unwrap();
+        assert_eq!(reply.ver, 0x01);
+        assert_eq!(reply.status, AuthStatus::Success);
+
+        let bytes = [0x01, 0x7F];
+        let reply = AuthReply::try_from(&bytes[..]).unwrap();
+        assert_eq!(reply.status, AuthStatus::Failure);
+    }
+
+    #[test]
+    fn rejects_wrong_length() {
+        let empty: [u8; 0] = [];
+        assert!(matches!(
+            AuthReply::try_from(&empty[..]),
+            Err(SocksError::AuthMessageTooShort)
+        ));
+        let bytes = [0x01, 0x00, 0x00];
+        assert!(matches!(
+            AuthReply::try_from(&bytes[..]),
+            Err(SocksError::AuthMessageTooShort)
+        ));
+    }
+
+    #[test]
+    fn rejects_wrong_version() {
+        let bytes = [0x05, 0x00];
+        assert!(matches!(
+            AuthReply::try_from(&bytes[..]),
+            Err(SocksError::UnsupportedAuthVersion(0x05))
+        ));
     }
 }

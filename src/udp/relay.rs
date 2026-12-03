@@ -162,3 +162,166 @@ impl UdpRelay {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::net::{IpAddr, SocketAddr};
+    use std::time::Duration;
+
+    use tokio::net::UdpSocket;
+    use tokio::time::timeout;
+
+    use super::*;
+
+    /// The section 7 header for a V4 datagram carrying `data`.
+    fn header_bytes(dst: SocketAddr, data: &[u8]) -> Vec<u8> {
+        let mut bytes = vec![0x00, 0x00, 0x00, 0x01];
+        let SocketAddr::V4(addr) = dst else {
+            panic!("the test helper is IPv4 only");
+        };
+        bytes.extend_from_slice(&addr.ip().octets());
+        bytes.extend_from_slice(&addr.port().to_be_bytes());
+        bytes.extend_from_slice(data);
+        bytes
+    }
+
+    #[tokio::test]
+    async fn learns_client_endpoint_and_relays_both_directions() {
+        let mut relay = UdpRelay::bind(
+            SocketAddr::from(([127, 0, 0, 1], 0)),
+            IpAddr::from([127, 0, 0, 1]),
+        )
+        .await
+        .unwrap();
+
+        let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        client.connect(relay.local_addr().unwrap()).await.unwrap();
+
+        let echo_target = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let target_addr = echo_target.local_addr().unwrap();
+
+        // First client datagram: reveals the endpoint and decodes the header.
+        client
+            .send(&header_bytes(target_addr, b"ping"))
+            .await
+            .unwrap();
+
+        let mut buf = vec![0u8; MAX_DATAGRAM];
+        match timeout(Duration::from_secs(2), relay.recv(&mut buf))
+            .await
+            .unwrap()
+            .unwrap()
+        {
+            Received::Client { src, packet } => {
+                assert_eq!(src, client.local_addr().unwrap());
+                assert_eq!(packet.data, b"ping");
+            }
+            other => panic!("expected a client datagram, got {other:?}"),
+        }
+        assert_eq!(relay.client_endpoint(), Some(client.local_addr().unwrap()));
+
+        // Forward to the target and have it reply; the reply must be
+        // classified as coming from the target, not the client.
+        relay.forward(target_addr, b"ping").await.unwrap();
+        let len = echo_target.recv(&mut buf).await.unwrap();
+        let (data, _) = buf.split_at(len);
+        echo_target
+            .send_to(data, relay.local_addr().unwrap())
+            .await
+            .unwrap();
+
+        match timeout(Duration::from_secs(2), relay.recv(&mut buf))
+            .await
+            .unwrap()
+            .unwrap()
+        {
+            Received::Target { src, data } => {
+                assert_eq!(src, target_addr);
+                assert_eq!(data, b"ping");
+            }
+            other => panic!("expected a target datagram, got {other:?}"),
+        }
+
+        // Encapsulate back to the client.
+        relay
+            .send_to_client(client.local_addr().unwrap(), target_addr, b"ping")
+            .await
+            .unwrap();
+
+        let mut got = vec![0u8; MAX_DATAGRAM];
+        let len = client.recv(&mut got).await.unwrap();
+        let (data, _) = got.split_at(len);
+        let parsed = UdpPacket::try_from(data).unwrap();
+        assert_eq!(parsed.dst, AddrPort::from(target_addr));
+        assert_eq!(parsed.data, b"ping");
+    }
+
+    #[tokio::test]
+    async fn drops_early_datagrams_from_other_sources() {
+        // The relay expects a client at 192.0.2.1 (RFC 1928 section 7: it
+        // MUST drop datagrams from any other source IP).
+        let mut relay = UdpRelay::bind(
+            SocketAddr::from(([127, 0, 0, 1], 0)),
+            IpAddr::from([192, 0, 2, 1]),
+        )
+        .await
+        .unwrap();
+
+        let stranger = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        stranger
+            .send_to(
+                &header_bytes(relay.local_addr().unwrap(), b"x"),
+                relay.local_addr().unwrap(),
+            )
+            .await
+            .unwrap();
+
+        let mut buf = vec![0u8; MAX_DATAGRAM];
+        let pending = timeout(Duration::from_millis(100), relay.recv(&mut buf)).await;
+        assert!(
+            pending.is_err(),
+            "datagram from an unexpected IP was relayed"
+        );
+        assert_eq!(relay.client_endpoint(), None);
+    }
+
+    #[tokio::test]
+    async fn drops_unrelayable_client_datagrams() {
+        let mut relay = UdpRelay::bind(
+            SocketAddr::from(([127, 0, 0, 1], 0)),
+            IpAddr::from([127, 0, 0, 1]),
+        )
+        .await
+        .unwrap();
+        let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        client.connect(relay.local_addr().unwrap()).await.unwrap();
+
+        // A fragment: section 7 says drop it.
+        let mut fragment = vec![0x00, 0x00, 0x02];
+        fragment.extend_from_slice(&[127, 0, 0, 1, 0x00, 0x50]);
+        client.send(&fragment).await.unwrap();
+
+        let mut buf = vec![0u8; MAX_DATAGRAM];
+        let pending = timeout(Duration::from_millis(100), relay.recv(&mut buf)).await;
+        assert!(pending.is_err(), "fragmented datagram was relayed");
+        assert_eq!(relay.client_endpoint(), None);
+
+        // The relay keeps waiting and lets the next valid datagram through.
+        client
+            .send(&header_bytes(
+                SocketAddr::from(([127, 0, 0, 1], 8080)),
+                b"ok",
+            ))
+            .await
+            .unwrap();
+
+        match timeout(Duration::from_secs(2), relay.recv(&mut buf))
+            .await
+            .unwrap()
+            .unwrap()
+        {
+            Received::Client { packet, .. } => assert_eq!(packet.data, b"ok"),
+            other => panic!("expected a client datagram, got {other:?}"),
+        }
+    }
+}

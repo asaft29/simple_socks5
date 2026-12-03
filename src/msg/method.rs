@@ -100,3 +100,70 @@ impl Method {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn from_u8_maps_every_byte() {
+        assert_eq!(
+            Method::from_u8(0x00).unwrap(),
+            Method::Fixed(FixedMethod::NoAuth)
+        );
+        assert_eq!(
+            Method::from_u8(0x01).unwrap(),
+            Method::Fixed(FixedMethod::GssApi)
+        );
+        assert_eq!(
+            Method::from_u8(0x02).unwrap(),
+            Method::Fixed(FixedMethod::UsePass)
+        );
+        assert_eq!(
+            Method::from_u8(0xFF).unwrap(),
+            Method::Fixed(FixedMethod::NoAcceptable)
+        );
+
+        for byte in 0x03..=0x7F {
+            assert_eq!(Method::from_u8(byte).unwrap(), Method::IanaAssigned(byte));
+        }
+        for byte in 0x80..=0xFE {
+            assert_eq!(Method::from_u8(byte).unwrap(), Method::Private(byte));
+        }
+    }
+
+    #[test]
+    fn from_u8_is_total() {
+        // Every byte value maps to a method; parsing never fails.
+        for byte in u8::MIN..=u8::MAX {
+            assert!(Method::from_u8(byte).is_ok());
+        }
+    }
+
+    #[test]
+    fn to_u8_roundtrips_every_byte() {
+        for byte in u8::MIN..=u8::MAX {
+            let method = Method::from_u8(byte).unwrap();
+            assert_eq!(method.to_u8(), byte);
+        }
+    }
+
+    #[test]
+    fn try_from_u8_accepts_only_fixed_methods() {
+        assert_eq!(FixedMethod::try_from_u8(0x00).unwrap(), FixedMethod::NoAuth);
+        assert_eq!(FixedMethod::try_from_u8(0x01).unwrap(), FixedMethod::GssApi);
+        assert_eq!(
+            FixedMethod::try_from_u8(0x02).unwrap(),
+            FixedMethod::UsePass
+        );
+        assert_eq!(
+            FixedMethod::try_from_u8(0xFF).unwrap(),
+            FixedMethod::NoAcceptable
+        );
+
+        assert!(FixedMethod::try_from_u8(0x03).is_err());
+        assert!(FixedMethod::try_from_u8(0x7F).is_err());
+        assert!(FixedMethod::try_from_u8(0x80).is_err());
+        assert!(FixedMethod::try_from_u8(0xFE).is_err());
+    }
+}

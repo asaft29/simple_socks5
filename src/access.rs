@@ -6,6 +6,8 @@
 //! - an allow entry beats a deny entry when it is more specific;
 //! - a deny list alone only denies matching networks;
 //! - an allow list alone denies everything not matched;
+//! - with both lists, addresses outside every rule are allowed (the deny
+//!   rules decide, and allow entries only rescue matched denies);
 //! - no rules at all permits everything.
 //!
 //! IPv4-mapped IPv6 addresses (for example `::ffff:192.168.0.1`, as produced
@@ -56,8 +58,11 @@ impl AccessControl {
             (Some(denied), Some(allowed)) => allowed > denied,
             (Some(_), None) => false,
             (None, Some(_)) => true,
-            // No entry matched: allowed unless an allow list exists at all.
-            (None, None) => self.allow.is_empty(),
+            // No entry matched: with an allow list but no deny list only
+            // listed addresses are permitted; once a deny list exists the
+            // deny rules decide on their own and unmatched addresses are
+            // allowed.
+            (None, None) => !self.deny.is_empty() || self.allow.is_empty(),
         }
     }
 
@@ -68,5 +73,71 @@ impl AccessControl {
             .filter(|network| network.contains(&ip))
             .map(IpNet::prefix_len)
             .max()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_rules_permits_everything() {
+        let access = AccessControl::default();
+        assert!(access.permits("192.168.1.1".parse().unwrap()));
+        assert!(access.permits("fd00::1".parse().unwrap()));
+    }
+
+    #[test]
+    fn allow_list_denies_everything_unlisted() {
+        let mut access = AccessControl::default();
+        access.insert_allow(["192.168.1.0/24".parse().unwrap()]);
+        assert!(access.permits("192.168.1.1".parse().unwrap()));
+        assert!(access.permits("192.168.1.255".parse().unwrap()));
+        assert!(!access.permits("192.168.2.1".parse().unwrap()));
+    }
+
+    #[test]
+    fn deny_list_denies_only_matching() {
+        let mut access = AccessControl::default();
+        access.insert_deny(["10.0.0.0/8".parse().unwrap()]);
+        assert!(!access.permits("10.1.2.3".parse().unwrap()));
+        assert!(access.permits("192.168.1.1".parse().unwrap()));
+    }
+
+    #[test]
+    fn specific_allow_overrides_broader_deny() {
+        let mut access = AccessControl::default();
+        access.insert_deny(["192.168.0.0/16".parse().unwrap()]);
+        access.insert_allow(["192.168.1.0/24".parse().unwrap()]);
+
+        assert!(access.permits("192.168.1.1".parse().unwrap()));
+        assert!(!access.permits("192.168.2.1".parse().unwrap()));
+        // Everything outside the deny list is still allowed.
+        assert!(access.permits("8.8.8.8".parse().unwrap()));
+    }
+
+    #[test]
+    fn v6_rules() {
+        let mut access = AccessControl::default();
+        access.insert_deny(["fd00::/120".parse().unwrap()]);
+        assert!(!access.permits("fd00::1".parse().unwrap()));
+        assert!(access.permits("fd00::1:1".parse().unwrap()));
+    }
+
+    #[test]
+    fn v4_mapped_v6_matches_v4_rules() {
+        // A dual-stack listener presents v4 clients as ::ffff:a.b.c.d; the
+        // canonicalization makes v4 rules cover the mapped form.
+        let mut access = AccessControl::default();
+        access.insert_deny(["10.0.0.0/8".parse().unwrap()]);
+        assert!(!access.permits("::ffff:10.2.3.4".parse().unwrap()));
+        assert!(access.permits("::ffff:8.8.8.8".parse().unwrap()));
+
+        // Allow overrides follow the same canonicalization.
+        let mut access = AccessControl::default();
+        access.insert_deny(["10.0.0.0/8".parse().unwrap()]);
+        access.insert_allow(["10.1.2.3/32".parse().unwrap()]);
+        assert!(access.permits("::ffff:10.1.2.3".parse().unwrap()));
+        assert!(!access.permits("::ffff:10.2.3.4".parse().unwrap()));
     }
 }

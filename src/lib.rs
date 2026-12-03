@@ -16,7 +16,12 @@
 
 #![cfg_attr(
     test,
-    allow(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)
+    allow(
+        clippy::expect_used,
+        clippy::indexing_slicing,
+        clippy::panic,
+        clippy::unwrap_used
+    )
 )]
 
 use std::fmt;
@@ -146,5 +151,17 @@ where
     #[must_use]
     pub fn handler(&self) -> &Arc<H> {
         &self.handler
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ATYP;
+
+    #[test]
+    fn displays_all_address_types() {
+        assert_eq!(ATYP::V4.to_string(), "IPv4");
+        assert_eq!(ATYP::V6.to_string(), "IPv6");
+        assert_eq!(ATYP::DomainName.to_string(), "Domain");
     }
 }

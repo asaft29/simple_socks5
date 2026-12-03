@@ -114,3 +114,75 @@ impl Parse {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::SocketAddr;
+
+    #[test]
+    fn parses_ipv4_in_network_byte_order() {
+        let bytes = [127, 0, 0, 1, 0x1F, 0x90];
+        let (addr, used) = Parse::parse_ip_port(&bytes, 0x01).unwrap();
+        assert_eq!(addr, AddrPort::V4(Ipv4Addr::new(127, 0, 0, 1), 8080));
+        assert_eq!(used, 6);
+    }
+
+    #[test]
+    fn parses_ipv6() {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&Ipv6Addr::LOCALHOST.octets());
+        bytes.extend_from_slice(&1080u16.to_be_bytes());
+        let (addr, used) = Parse::parse_ip_port(&bytes, 0x04).unwrap();
+        assert_eq!(addr, AddrPort::V6(Ipv6Addr::LOCALHOST, 1080));
+        assert_eq!(used, 18);
+    }
+
+    #[test]
+    fn rejects_truncated_addresses() {
+        let bytes = [1, 2, 3, 4, 5];
+        assert!(Parse::parse_ip_port(&bytes, 0x01).is_none());
+        assert!(Parse::parse_ip_port(&bytes, 0x04).is_none());
+    }
+
+    #[test]
+    fn rejects_other_address_types() {
+        let bytes = [127, 0, 0, 1, 0x1F, 0x90];
+        assert!(Parse::parse_ip_port(&bytes, 0x03).is_none());
+    }
+
+    #[test]
+    fn atyp_matches_address_kind() {
+        assert_eq!(AddrPort::V4(Ipv4Addr::LOCALHOST, 1).atyp(), ATYP::V4);
+        assert_eq!(AddrPort::V6(Ipv6Addr::LOCALHOST, 1).atyp(), ATYP::V6);
+        assert_eq!(
+            AddrPort::Domain("example.com".to_owned(), 1).atyp(),
+            ATYP::DomainName
+        );
+    }
+
+    #[test]
+    fn converts_from_socket_addr() {
+        let addr: SocketAddr = "127.0.0.1:1080".parse().unwrap();
+        assert_eq!(
+            AddrPort::from(addr),
+            AddrPort::V4(Ipv4Addr::new(127, 0, 0, 1), 1080)
+        );
+    }
+
+    #[test]
+    fn displays_all_variants() {
+        assert_eq!(
+            AddrPort::V4(Ipv4Addr::new(192, 168, 0, 1), 80).to_string(),
+            "192.168.0.1:80"
+        );
+        assert_eq!(
+            AddrPort::V6(Ipv6Addr::LOCALHOST, 80).to_string(),
+            "[::1]:80"
+        );
+        assert_eq!(
+            AddrPort::Domain("example.com".to_owned(), 443).to_string(),
+            "example.com:443"
+        );
+    }
+}

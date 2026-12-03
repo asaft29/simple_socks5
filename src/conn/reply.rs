@@ -171,3 +171,76 @@ impl TryFrom<&[u8]> for ConnReply {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::Ipv6Addr;
+
+    #[test]
+    fn parses_every_assigned_rep() {
+        let reps = [
+            (0x00, Rep::Succeeded),
+            (0x01, Rep::GeneralFailure),
+            (0x02, Rep::ConnectionNotAllowed),
+            (0x03, Rep::NetworkUnreachable),
+            (0x04, Rep::HostUnreachable),
+            (0x05, Rep::ConnectionRefused),
+            (0x06, Rep::TTLExpired),
+            (0x07, Rep::CommandNotSupported),
+            (0x08, Rep::AddressTypeNotSupported),
+        ];
+        for (wire, rep) in reps {
+            let bytes = [0x05, wire, 0x00, 0x01, 127, 0, 0, 1, 0x1F, 0x90];
+            let reply = ConnReply::try_from(&bytes[..]).unwrap();
+            assert_eq!(reply.rep, rep, "wire code {wire:#04x}");
+        }
+    }
+
+    #[test]
+    fn rejects_unassigned_rep() {
+        let bytes = [0x05, 0x09, 0x00, 0x01, 0, 0, 0, 0, 0, 0];
+        assert!(matches!(
+            ConnReply::try_from(&bytes[..]),
+            Err(SocksError::UnknownRep(0x09))
+        ));
+        let bytes = [0x05, 0xFF, 0x00, 0x01, 0, 0, 0, 0, 0, 0];
+        assert!(matches!(
+            ConnReply::try_from(&bytes[..]),
+            Err(SocksError::UnknownRep(0xFF))
+        ));
+    }
+
+    #[test]
+    fn parses_domain_bound_address() {
+        let mut bytes = vec![0x05, 0x00, 0x00, 0x03, 11];
+        bytes.extend_from_slice(b"example.com");
+        bytes.extend_from_slice(&1080u16.to_be_bytes());
+        let reply = ConnReply::try_from(&bytes[..]).unwrap();
+        assert_eq!(reply.bnd, AddrPort::Domain("example.com".to_owned(), 1080));
+    }
+
+    #[test]
+    fn rejects_truncated_bound_address() {
+        // An IPv6 bound address cut short of its sixteen bytes.
+        let bytes = [0x05, 0x00, 0x00, 0x04, 0, 0, 0, 0];
+        assert!(matches!(
+            ConnReply::try_from(&bytes[..]),
+            Err(SocksError::ReplyTooShort)
+        ));
+    }
+
+    #[test]
+    fn serializes_and_parses_back() {
+        let reply = ConnReply::new(
+            0x05,
+            Rep::Succeeded,
+            0x00,
+            ATYP::V6,
+            AddrPort::V6(Ipv6Addr::LOCALHOST, 1080),
+        );
+        let parsed = ConnReply::try_from(reply.to_bytes().as_slice()).unwrap();
+        assert_eq!(parsed.rep, reply.rep);
+        assert_eq!(parsed.bnd, reply.bnd);
+    }
+}

@@ -59,3 +59,22 @@ pub enum ResolveError {
         name: String,
     },
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_addresses_displays_the_name() {
+        let err = ResolveError::NoAddresses {
+            name: "example.com".to_owned(),
+        };
+        assert_eq!(err.to_string(), "no addresses returned for \"example.com\"");
+    }
+
+    #[test]
+    fn io_errors_convert() {
+        let err = ResolveError::from(std::io::Error::new(std::io::ErrorKind::NotFound, "no dns"));
+        assert!(err.to_string().contains("no dns"));
+    }
+}

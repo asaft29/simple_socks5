@@ -139,14 +139,16 @@ where
     stream.read_exact(&mut header).await?;
     let [.., atyp] = header;
 
-    let addr_len = match atyp {
-        0x01 => 6,
-        0x04 => 18,
+    // For domains the length byte is read separately and replayed into the
+    // reassembled buffer; `addr_len` then counts only the name and port.
+    let (extra, addr_len) = match atyp {
+        0x01 => (Vec::new(), 6),
+        0x04 => (Vec::new(), 18),
         0x03 => {
             let mut len_bytes = [0u8; 1];
             stream.read_exact(&mut len_bytes).await?;
             let [len] = len_bytes;
-            usize::from(len) + 3
+            (len_bytes.to_vec(), usize::from(len) + 2)
         }
         other => return Err(SocksError::InvalidAddressType(other)),
     };
@@ -154,8 +156,9 @@ where
     let mut rest = vec![0u8; addr_len];
     stream.read_exact(&mut rest).await?;
 
-    let mut buf = Vec::with_capacity(header.len() + rest.len());
+    let mut buf = Vec::with_capacity(header.len() + extra.len() + rest.len());
     buf.extend_from_slice(&header);
+    buf.extend_from_slice(&extra);
     buf.extend_from_slice(&rest);
     ConnRequest::try_from(buf.as_slice())
 }
@@ -218,4 +221,145 @@ where
     Err(AuthError::Failed(
         "no acceptable authentication method".into(),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex};
+
+    use super::*;
+    use crate::auth::NoAuth;
+    use crate::auth::credentials::UserPass;
+
+    /// Writes `bytes` in `chunk`-sized pieces to prove the readers
+    /// reassemble messages split across TCP segments.
+    async fn write_chunked(stream: &mut DuplexStream, bytes: &[u8], chunk: usize) {
+        for piece in bytes.chunks(chunk) {
+            stream.write_all(piece).await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn reads_version_message_split_across_segments() {
+        let (mut client, mut server) = duplex(64);
+
+        let bytes = [0x05u8, 0x02, 0x00, 0x02];
+        write_chunked(&mut client, &bytes, 1).await;
+
+        let msg = read_version_message(&mut server).await.unwrap();
+        assert_eq!(
+            msg.methods,
+            vec![
+                Method::Fixed(FixedMethod::NoAuth),
+                Method::Fixed(FixedMethod::UsePass)
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn reads_auth_request_split_across_segments() {
+        let (mut client, mut server) = duplex(64);
+
+        let mut bytes = vec![0x01, 0x04];
+        bytes.extend_from_slice(b"user");
+        bytes.push(0x04);
+        bytes.extend_from_slice(b"pass");
+        write_chunked(&mut client, &bytes, 2).await;
+
+        let request = read_auth_request(&mut server).await.unwrap();
+        assert_eq!(request.uname, "user");
+        assert_eq!(request.passwd, "pass");
+    }
+
+    #[tokio::test]
+    async fn reads_conn_request_split_across_segments() {
+        let (mut client, mut server) = duplex(64);
+
+        let mut bytes = vec![0x05, 0x01, 0x00, 0x03, 11];
+        bytes.extend_from_slice(b"example.com");
+        bytes.extend_from_slice(&443u16.to_be_bytes());
+        write_chunked(&mut client, &bytes, 3).await;
+
+        let request = read_conn_request(&mut server).await.unwrap();
+        assert!(matches!(request.dst, AddrPort::Domain(..)));
+    }
+
+    #[tokio::test]
+    async fn negotiate_selects_first_registered_match() {
+        let (mut client, mut server) = duplex(64);
+        let authenticators: Vec<Arc<dyn Authenticator>> = vec![
+            Arc::new(NoAuth),
+            Arc::new(UserPass::new(|_: &str, _: &str| true)),
+        ];
+
+        // The client offers NO AUTH; the registry picks it.
+        client.write_all(&[0x05, 0x01, 0x00]).await.unwrap();
+
+        let method = negotiate(&mut server, &authenticators).await.unwrap();
+        assert_eq!(method.to_u8(), 0x00);
+
+        let mut selection = [0u8; 2];
+        client.read_exact(&mut selection).await.unwrap();
+        assert_eq!(selection, [0x05, 0x00]);
+    }
+
+    #[tokio::test]
+    async fn negotiate_runs_userpass_subnegotiation() {
+        let (mut client, mut server) = duplex(64);
+        let authenticators: Vec<Arc<dyn Authenticator>> =
+            vec![Arc::new(UserPass::new(|u: &str, p: &str| {
+                u == "u" && p == "p"
+            }))];
+
+        // Offer USERNAME/PASSWORD with valid credentials.
+        let mut offer = vec![0x05, 0x01, 0x02];
+        offer.extend_from_slice(&[0x01, 0x01, b'u', 0x01, b'p']);
+        client.write_all(&offer).await.unwrap();
+
+        let method = negotiate(&mut server, &authenticators).await.unwrap();
+        assert_eq!(method.to_u8(), 0x02);
+
+        let mut reply = [0u8; 4];
+        client.read_exact(&mut reply).await.unwrap();
+        assert_eq!(&reply[..2], &[0x05, 0x02]);
+        assert_eq!(&reply[2..], &[0x01, 0x00]);
+    }
+
+    #[tokio::test]
+    async fn negotiate_rejects_client_without_matching_method() {
+        let (mut client, mut server) = duplex(64);
+        let authenticators: Vec<Arc<dyn Authenticator>> = vec![Arc::new(NoAuth)];
+
+        // The client insists on USERNAME/PASSWORD; the server only has
+        // NO AUTH.
+        client.write_all(&[0x05, 0x01, 0x02]).await.unwrap();
+
+        let err = negotiate(&mut server, &authenticators).await.unwrap_err();
+        assert!(matches!(err, AuthError::Failed(_)));
+
+        let mut selection = [0u8; 2];
+        client.read_exact(&mut selection).await.unwrap();
+        assert_eq!(selection, [0x05, 0xFF]);
+    }
+
+    #[tokio::test]
+    async fn negotiate_reports_rejected_credentials() {
+        let (mut client, mut server) = duplex(64);
+        let authenticators: Vec<Arc<dyn Authenticator>> =
+            vec![Arc::new(UserPass::new(|_: &str, _: &str| false))];
+
+        let mut offer = vec![0x05, 0x01, 0x02];
+        offer.extend_from_slice(&[0x01, 0x01, b'u', 0x01, b'p']);
+        client.write_all(&offer).await.unwrap();
+
+        let err = negotiate(&mut server, &authenticators).await.unwrap_err();
+        assert!(matches!(err, AuthError::Failed(_)));
+
+        let mut reply = [0u8; 4];
+        client.read_exact(&mut reply).await.unwrap();
+        assert_eq!(&reply[..2], &[0x05, 0x02]);
+        assert_eq!(&reply[2..], &[0x01, 0x01]);
+    }
 }

@@ -66,3 +66,46 @@ where
         .await
         .map_err(RelayError::Relay)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn connect_error(kind: std::io::ErrorKind) -> RelayError {
+        RelayError::Connect(std::io::Error::from(kind))
+    }
+
+    #[test]
+    fn maps_connect_errors_to_rep_codes() {
+        assert_eq!(
+            connect_error(std::io::ErrorKind::ConnectionRefused).to_rep(),
+            Rep::ConnectionRefused
+        );
+        assert_eq!(
+            connect_error(std::io::ErrorKind::HostUnreachable).to_rep(),
+            Rep::HostUnreachable
+        );
+        assert_eq!(
+            connect_error(std::io::ErrorKind::NetworkUnreachable).to_rep(),
+            Rep::NetworkUnreachable
+        );
+        assert_eq!(
+            connect_error(std::io::ErrorKind::TimedOut).to_rep(),
+            Rep::TTLExpired
+        );
+        assert_eq!(
+            connect_error(std::io::ErrorKind::PermissionDenied).to_rep(),
+            Rep::GeneralFailure
+        );
+        assert_eq!(
+            connect_error(std::io::ErrorKind::Other).to_rep(),
+            Rep::GeneralFailure
+        );
+    }
+
+    #[test]
+    fn relay_errors_are_general_failures() {
+        let err = RelayError::Relay(std::io::Error::from(std::io::ErrorKind::ConnectionReset));
+        assert_eq!(err.to_rep(), Rep::GeneralFailure);
+    }
+}
