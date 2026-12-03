@@ -1,4 +1,4 @@
-# task runner for simple_socks5.
+# Task runner for simple_socks5.
 
 # Check, build, and test everything
 default: check build test

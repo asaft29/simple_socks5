@@ -10,7 +10,8 @@
 //! section 7 header, only the associated client's datagrams are relayed,
 //! and the association ends with its TCP connection.
 //!
-//! The server is generic over a [`Socks5Handler`], a pingora-style set of
+//! The server is generic over a [`Socks5Handler`], a
+//! [pingora](https://github.com/cloudflare/pingora)-style set of
 //! connection lifecycle phases with working defaults; [`DefaultHandler`]
 //! composes an authenticator registry, access rules and a resolver.
 //!

@@ -1,8 +1,9 @@
 //! Connection lifecycle extension points.
 //!
-//! [`Socks5Handler`] is the pingora-style phase trait injected into every
-//! connection the server handles: each phase has a working default, and
-//! `CTX` is a per-connection scratchpad (created by
+//! [`Socks5Handler`] is the
+//! [pingora](https://github.com/cloudflare/pingora)-style phase trait
+//! injected into every connection the server handles: each phase has a
+//! working default, and `CTX` is a per-connection scratchpad (created by
 //! [`Socks5Handler::new_ctx`]) that lets the phases of one connection share
 //! state without locks.
 //!

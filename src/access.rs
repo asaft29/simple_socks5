@@ -1,7 +1,7 @@
 //! Access control rules for the SOCKS5 server.
 //!
-//! [`AccessControl`] holds CIDR allow/deny lists with the same precedence
-//! semantics as allow/deny rule sets:
+//! [`AccessControl`] holds CIDR allow/deny lists with the following
+//! precedence semantics:
 //!
 //! - an allow entry beats a deny entry when it is more specific;
 //! - a deny list alone only denies matching networks;
