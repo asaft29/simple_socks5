@@ -19,7 +19,9 @@
 //! ```
 
 use std::fmt;
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+
+use crate::ATYP;
 
 /// Represents a destination address and port.
 ///
@@ -46,6 +48,27 @@ impl fmt::Display for AddrPort {
             Self::V4(ip, port) => write!(f, "{}:{}", ip, port),
             Self::V6(ip, port) => write!(f, "[{}]:{}", ip, port),
             Self::Domain(domain, port) => write!(f, "{}:{}", domain, port),
+        }
+    }
+}
+
+impl AddrPort {
+    /// The [`ATYP`](crate::ATYP) wire code describing this address.
+    #[must_use]
+    pub fn atyp(&self) -> ATYP {
+        match self {
+            Self::V4(..) => ATYP::V4,
+            Self::V6(..) => ATYP::V6,
+            Self::Domain(..) => ATYP::DomainName,
+        }
+    }
+}
+
+impl From<SocketAddr> for AddrPort {
+    fn from(addr: SocketAddr) -> Self {
+        match addr {
+            SocketAddr::V4(addr) => Self::V4(*addr.ip(), addr.port()),
+            SocketAddr::V6(addr) => Self::V6(*addr.ip(), addr.port()),
         }
     }
 }

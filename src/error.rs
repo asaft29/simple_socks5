@@ -74,6 +74,21 @@ pub enum SocksError {
     #[error("reply too short")]
     ReplyTooShort,
 
+    // ===== UDP =====
+    /// A relayed UDP datagram's header was truncated.
+    #[error("UDP datagram header too short")]
+    UdpHeaderTooShort,
+
+    /// A relayed UDP datagram had a reserved field other than `X'0000'`.
+    #[error("invalid reserved bytes in UDP datagram: {0:02x?}")]
+    InvalidRsv([u8; 2]),
+
+    /// A relayed UDP datagram was a fragment. Fragmentation is not
+    /// supported and such datagrams are dropped, as RFC 1928 section 7
+    /// requires of non-fragmenting implementations.
+    #[error("fragmented UDP datagrams are not supported (FRAG = {0:#04x})")]
+    FragmentNotSupported(u8),
+
     // ===== Engine =====
     /// The authentication subnegotiation failed.
     #[error(transparent)]

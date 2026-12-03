@@ -20,7 +20,7 @@ path = "src/lib.rs"
 async-trait = "0.1"
 ipnet = "2.11"
 thiserror = "2.0.16"
-tokio = { version = "1.47.1", features = ["net", "io-util"] }
+tokio = { version = "1.47.1", features = ["net", "io-util", "macros"] }
 
 [dev-dependencies]
 tokio = { version = "1.47.1", features = ["rt-multi-thread", "macros", "time", "sync"] }

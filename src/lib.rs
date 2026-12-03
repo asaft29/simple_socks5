@@ -2,13 +2,13 @@
 //!
 //! This crate provides structures and helpers for handling the SOCKS5
 //! protocol (RFC 1928) and optional username/password authentication
-//! (RFC 1929). It supports TCP `CONNECT`, `BIND`, and `UDP ASSOCIATE`
-//! commands, with configurable authentication methods.
+//! (RFC 1929). It supports TCP `CONNECT` and `UDP ASSOCIATE` commands,
+//! with configurable authentication methods. `BIND` is answered with
+//! "command not supported".
 //!
-//! **UDP functionality is not yet fully implemented.**
-//! The server can bind a UDP socket and send a `UDP ASSOCIATE` reply, but
-//! actual UDP packet forwarding and relay logic is not handled yet.
-//! Users should not rely on UDP support for production usage.
+//! UDP relaying follows RFC 1928 sections 6 and 7: datagrams carry the
+//! section 7 header, only the associated client's datagrams are relayed,
+//! and the association ends with its TCP connection.
 //!
 //! The server is generic over a [`Socks5Handler`], a pingora-style set of
 //! connection lifecycle phases with working defaults; [`DefaultHandler`]
@@ -35,6 +35,7 @@ pub mod msg;
 pub mod parse;
 pub mod resolver;
 pub mod tcp;
+pub mod udp;
 
 pub use handler::{DefaultHandler, Socks5Handler};
 pub use resolver::{Resolver, TokioResolver};
@@ -137,7 +138,8 @@ where
         stream: &mut TcpStream,
         client: SocketAddr,
     ) -> Result<(), SocksError> {
-        engine::serve_connection(self.handler.as_ref(), stream, client).await
+        let server = self.local_addr()?;
+        engine::serve_connection(self.handler.as_ref(), stream, client, server).await
     }
 
     /// A shared handle to the handler, for inspecting its configuration.
