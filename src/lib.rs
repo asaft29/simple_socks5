@@ -13,6 +13,27 @@
 //! The server is generic over a [`Socks5Handler`], a pingora-style set of
 //! connection lifecycle phases with working defaults; [`DefaultHandler`]
 //! composes an authenticator registry, access rules and a resolver.
+//!
+//! # Example
+//!
+//! ```
+//! use std::sync::Arc;
+//!
+//! use simple_socks5::{DefaultHandler, Socks5, error::SocksError};
+//!
+//! #[tokio::main]
+//! async fn main() -> Result<(), SocksError> {
+//!     let mut handler = DefaultHandler::new();
+//!     handler.no_auth();
+//!
+//!     let server = Arc::new(Socks5::bind("127.0.0.1:0", handler).await?);
+//!
+//!     // Hand each accepted connection to the engine; see
+//!     // examples/simple_server.rs for the full accept loop.
+//!     let _ = server.local_addr()?;
+//!     Ok(())
+//! }
+//! ```
 
 #![cfg_attr(
     test,
